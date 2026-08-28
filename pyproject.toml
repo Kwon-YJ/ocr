@@ -1,0 +1,28 @@
+[project]
+name = "ocr-server"
+version = "0.1.0"
+description = "REST API server for PP-OCRv6 ONNX OCR on Apple Silicon."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.139.0",
+    "huggingface-hub>=1.22.0",
+    "numpy<2.0",
+    "onnxocr>=2025.5",
+    "onnxruntime>=1.27.0",
+    "opencv-python>=4.11.0.86",
+    "pillow>=12.3.0",
+    "python-multipart>=0.0.32",
+    "pyyaml>=6.0.3",
+    "uvicorn[standard]>=0.50.0",
+]
+
+[project.scripts]
+ocr-server = "ocr_server.main:main"
+
+[tool.uv]
+package = true
+
+[build-system]
+requires = ["uv_build>=0.7.0,<0.11"]
+build-backend = "uv_build"

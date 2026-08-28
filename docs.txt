@@ -1,0 +1,167 @@
+# KT 공유기 포트포워딩 CLI 설정 가이드
+
+## 문제 상황
+
+안드로이드 앱에서 외부 IP(`112.161.192.224:1105`)로 API 요청 시 타임아웃 발생
+
+- 로컬 IP (`172.30.1.98:1105`) → 응답 정상
+- 외부 IP (`112.161.192.224:1105`) → 타임아웃
+
+## 원인 분석
+
+[안드로이드 앱 (모바일 데이터)]
+         ↓
+[KT 공유기 WAN IP: 112.161.192.224]
+         ↓ (포트포워딩 없음)
+[Mac 로컬 IP: 172.30.1.98]
+         ↓
+[Node.js 서버: 0.0.0.0:1105]
+- Mac은 NAT 뒤에 위치 (`172.30.1.98`)
+- 공유기의 공인 IP는 112.161.192.224
+- 공유기가 포트 1105를 내부로 포워딩하지 않음
+- 서버는 정상 동작하지만, 외부 트래픽이 도달하지 못함
+
+## 해결 방법: UPnP 포트포워딩
+
+### 1. 도구 설치
+
+brew install miniupnpc
+### 2. 현재 공유기 상태 확인
+
+# UPnP 디바이스 검색 및 공유기 정보 확인
+upnpc -l
+
+# 공유기 상태 상세 확인
+upnpc -s
+예상 출력:
+Found valid IGD : http://172.30.1.254:46425/ctl/IPConn
+Local LAN ip address : 172.30.1.98
+ExternalIPAddress = 112.161.192.224
+ i protocol exPort->inAddr:inPort description remoteHost leaseTime
+ 0 TCP  1104->172.30.1.98:1104  'libminiupnpc' '' 0
+### 3. 포트포워딩 추가
+
+upnpc -a <내부IP> <외부포트> <내부포트> <프로토콜>
+예시:
+# 포트 1105 TCP 포워딩 추가
+upnpc -a 172.30.1.98 1105 1105 TCP
+성공 출력:
+external 112.161.192.224:1105 TCP is redirected to internal 172.30.1.98:1105
+### 4. 포트포워딩 목록 확인
+
+upnpc -l
+예상 출력:
+ 0 TCP  1104->172.30.1.98:1104  'libminiupnpc' '' 0
+ 2 TCP  1105->172.30.1.98:1105  'libminiupnpc' '' 0
+### 5. 외부 접근 테스트
+
+# 외부 IP로 API 호출 테스트
+curl -X POST http://112.161.192.224:1105/api/auth/check-userid \
+  -H "Content-Type: application/json" \
+  -d '{"user_id":"test"}'
+예상 응답:
+{"success":true,"available":true}
+## 포트포워딩 삭제
+
+upnpc -d <외부포트> <프로토콜>
+예시:
+upnpc -d 1105 TCP
+## 영구 적용 (재부팅 시 자동 복구)
+
+UPnP 포트포워딩은 공유기 재부팅 시 초기화될 수 있습니다. LaunchAgent로 자동 재적용:
+
+### LaunchAgent plist 생성
+
+파일: ~/Library/LaunchAgents/com.user.upnpc.portforward.plist
+
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.user.upnpc.portforward</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/homebrew/bin/upnpc</string>
+        <string>-a</string>
+        <string>172.30.1.98</string>
+        <string>1105</string>
+        <string>1105</string>
+        <string>TCP</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StartInterval</key>
+    <integer>3600</integer>
+    <key>StandardErrorPath</key>
+    <string>/tmp/upnpc-portforward.err</string>
+    <key>StandardOutPath</key>
+    <string>/tmp/upnpc-portforward.log</string>
+</dict>
+</plist>
+### LaunchAgent 등록
+
+# 등록
+launchctl load ~/Library/LaunchAgents/com.user.upnpc.portforward.plist
+
+# 상태 확인
+launchctl list | grep upnpc
+
+# 로그 확인
+cat /tmp/upnpc-portforward.log
+cat /tmp/upnpc-portforward.err
+### LaunchAgent 관리
+
+# 중지
+launchctl unload ~/Library/LaunchAgents/com.user.upnpc.portforward.plist
+
+# 재시작
+launchctl unload ~/Library/LaunchAgents/com.user.upnpc.portforward.plist
+launchctl load ~/Library/LaunchAgents/com.user.upnpc.portforward.plist
+## 주의사항
+
+1. UPnP 활성화 필요: 공유기 설정에서 UPnP가 활성화되어 있어야 합니다.
+2. 공유기 재부팅: 공유기 재부팅 시 포트포워딩이 초기화될 수 있으므로 LaunchAgent로 자동 복구 권장
+3. 보안: UPnP는 보안 취약점이 있을 수 있으므로, 필요한 포트만 최소한으로 개방
+4. 내부 IP 변경: Mac의 로컬 IP가 변경되면 (`172.30.1.98` → 다른 IP) 포트포워딩 재설정 필요
+5. 공인 IP 변경: KT 회선의 공인 IP가 변경될 수 있음 (고정 IP가 아닌 경우)
+
+## 트러블슈팅
+
+### 포트포워딩이 적용되지 않는 경우
+
+# 공유기 재검색
+upnpc -m 172.30.1.254 -a 172.30.1.98 1105 1105 TCP
+
+# 또는 공유기 관리 페이지에서 UPnP 활성화 확인
+# 일반적으로 http://172.30.1.254 또는 http://192.168.0.1
+### 외부에서 여전히 접근 불가한 경우
+
+1. 방화벽 확인: macOS 방화벽이 포트 1105를 차단하지 않는지 확인
+   
+   sudo /usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate
+   
+2. 서버 바인딩 확인: 서버가 `0.0.0.0`에 바인딩되어 있는지 확인
+   
+   lsof -i :1105
+   
+3. ISP 차단: 일부 ISP가 특정 포트를 차단할 수 있음 (KT는 일반적으로 차단 안 함)
+
+## 참고 명령어
+
+```bash
+# 현재 공인 IP 확인
+curl https://ifconfig.me
+
+# 로컬 IP 확인
+ifconfig | grep "inet " | grep -v 127.0.0.1
+
+# 특정 포트 사용 중인 프로세스 확인
+lsof -i :1105
+
+# PM2 프로세스 상태 확인
+pm2 status
+
+# 서버 로그 확인
+tail -f /Users/igm_server/project/hc_project/hc_server/logs/$(date +%Y-%m-%d)/server.log
+`
